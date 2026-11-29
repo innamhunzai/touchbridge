@@ -30,10 +30,13 @@ instantly rather than following your fingers. Pinch-to-zoom is not supported.
 
 1. Connect the monitor's **USB upstream cable** to the Mac, as well as the
    video cable. Touch data travels over USB.
-2. Install with [Homebrew](https://brew.sh):
+2. Install with [Homebrew](https://brew.sh). Homebrew only loads formulas
+   from taps you trust, so add and trust the tap first:
 
    ```bash
-   brew install innamhunzai/tap/touchbridge
+   brew tap innamhunzai/tap
+   brew trust innamhunzai/tap
+   brew install touchbridge
    ```
 
 3. Start it now and at every login:
