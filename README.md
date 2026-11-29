@@ -26,33 +26,49 @@ Three-finger swipes send the Mission Control keyboard shortcuts (Ctrl+arrow),
 because macOS has no public API for injecting trackpad gestures. They switch
 instantly rather than following your fingers. Pinch-to-zoom is not supported.
 
-## Install
+## Install the app (easiest)
 
-1. Connect the monitor's **USB upstream cable** to the Mac, as well as the
+1. Download **Touchbridge-<version>.dmg** from the
+   [latest release](https://github.com/innamhunzai/touchbridge/releases/latest).
+2. Open it and drag **Touchbridge** onto **Applications**.
+3. Open Touchbridge from your Applications folder.
+
+   The app isn't notarized by Apple yet, so the first time macOS says it
+   can't check it for malicious software. Click **Done**, open
+   **System Settings > Privacy & Security**, scroll down, click
+   **Open Anyway** next to the Touchbridge message and confirm. You only do
+   this once.
+
+4. A setup window opens. Click each **Open Settings** button and switch
+   **Touchbridge** on under **Accessibility** and **Input Monitoring**.
+5. Connect the monitor's **USB upstream cable** to the Mac, as well as the
    video cable. Touch data travels over USB.
-2. Install with [Homebrew](https://brew.sh). Homebrew only loads formulas
-   from taps you trust, so add and trust the tap first:
 
-   ```bash
-   brew tap innamhunzai/tap
-   brew trust innamhunzai/tap
-   brew install touchbridge
-   ```
+Touchbridge lives in the menu bar (the hand icon) and starts at login. From
+its menu you can pause it, invert scrolling, choose which screen touches map
+to, turn off start-at-login, or reopen the setup window.
 
-3. Start it now and at every login:
+To uninstall, choose **Quit Touchbridge** from its menu and drag it from
+Applications to the Bin.
 
-   ```bash
-   brew services start touchbridge
-   ```
+## Install with Homebrew (command line)
 
-4. Grant permissions in **System Settings > Privacy & Security**:
-   - **Accessibility**: enable `touchbridge`, so it can click and scroll.
-   - **Input Monitoring**: enable `touchbridge`, so it can read the touchscreen.
+The `touchbridge` command-line tool, for people who prefer Terminal.
+Don't run it at the same time as the app: only one of them can control the
+touchscreen.
 
-   If `touchbridge` isn't in the list, click **+**, press Cmd+Shift+G and enter
-   `/opt/homebrew/opt/touchbridge/bin/touchbridge`
-   (`/usr/local/opt/touchbridge/bin/touchbridge` on Intel Macs).
-   Then run `brew services restart touchbridge`.
+```bash
+brew tap innamhunzai/tap
+brew trust innamhunzai/tap
+brew install touchbridge
+brew services start touchbridge
+```
+
+Then enable `touchbridge` in **System Settings > Privacy & Security** under
+**Accessibility** and **Input Monitoring**. If it isn't listed, click **+**,
+press Cmd+Shift+G and enter `/opt/homebrew/opt/touchbridge/bin/touchbridge`
+(`/usr/local/opt/touchbridge/bin/touchbridge` on Intel Macs), then run
+`brew services restart touchbridge`.
 
 > After `brew upgrade touchbridge`, macOS may treat the new build as a
 > different app. If touch stops working, remove `touchbridge` from both lists,
@@ -104,12 +120,24 @@ events with `CGEvent`.
 
 ## Build from source
 
+Requires Xcode or the Command Line Tools.
+
 ```bash
-swiftc -O touchbridge.swift -o touchbridge
-./touchbridge --debug
+./build.sh                  # build/touchbridge, build/Touchbridge.app and a .dmg
 ```
 
-## Uninstall
+Or just the command-line tool:
+
+```bash
+swiftc -O -swift-version 5 Sources/Engine/Engine.swift Sources/CLI/main.swift -o touchbridge
+```
+
+`Sources/Engine` holds the touch handling shared by both, `Sources/CLI` the
+command-line tool, `Sources/App` the menu-bar app, and `packaging/` the
+Info.plist, icon and disk-image files. `build.sh` explains how to make a
+signed, notarized build with an Apple Developer ID.
+
+## Uninstall (Homebrew)
 
 ```bash
 brew services stop touchbridge

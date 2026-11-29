@@ -1,95 +1,47 @@
-// touchbridge — make USB HID touchscreen monitors work on macOS
+// Engine.swift — shared touch engine for the touchbridge CLI and the Touchbridge app.
 //
-// Reads a monitor's multi-touch HID reports in user space and turns them into
-// mouse clicks, drags, scrolling and Mission Control shortcuts. Tested with the
-// Dell P2418HT (LG Display "LGD AIT Touch Controller", 1fd2:6103).
+// Reads a monitor's multi-touch HID reports and turns them into mouse clicks,
+// drags, scrolling and Mission Control shortcuts. Tested with the Dell P2418HT
+// (LG Display "LGD AIT Touch Controller", 1fd2:6103).
 // Not affiliated with or endorsed by Dell or LG Display.
-//
-// Build:  swiftc -O touchbridge.swift -o touchbridge
-//
-// Gestures:
-//   one finger tap            left click (double tap = double click)
-//   one finger hold / move    click and drag
-//   two finger move           scroll
-//   two finger tap            right click
-//   three finger swipe        switch space / full-screen app, Mission Control, App Exposé
 
 import AppKit
 import CoreGraphics
 import Foundation
 import IOKit.hid
 
-let version = "0.1.0"
+let touchbridgeVersion = "0.2.0"
 
-let usageText = """
-touchbridge \(version) — touchscreen-to-pointer bridge for macOS
-
-Usage: touchbridge [options]
-
-  --list              list connected HID touchscreens and exit
-  --vendor HEX        vendor ID of the touch controller  (default 1fd2)
-  --product HEX       product ID of the touch controller (default 6103)
-  --display N         map touch to screen N (default: the screen named like the
-                      monitor, e.g. "P2418HT", else the first "DELL" screen)
-  --invert-scroll     flip two-finger scroll direction
-  --no-seize          do not take exclusive control of the touch device
-  --debug             print every touch frame
-  --raw               dump HID elements, values and the first 60 raw reports
-  --version           print the version and exit
-  -h, --help          show this help
-"""
-
-setvbuf(stdout, nil, _IOLBF, 0)   // line-buffered, so `brew services` logs stay current
-
-let args = CommandLine.arguments
-if args.contains("-h") || args.contains("--help") { print(usageText); exit(0) }
-if args.contains("--version") { print(version); exit(0) }
-
-func argValue(_ name: String) -> String? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    return args[i + 1]
-}
-func hexArg(_ name: String, default d: Int) -> Int {
-    guard let s = argValue(name) else { return d }
-    let t = s.lowercased().hasPrefix("0x") ? String(s.dropFirst(2)) : s
-    guard let v = Int(t, radix: 16) else { print("Invalid \(name) value: \(s)"); exit(2) }
-    return v
+struct EngineOptions {
+    var vendorID = 0x1fd2
+    var productID = 0x6103
+    var display: Int? = nil       // index into NSScreen.screens (CLI --display)
+    var displayName: String? = nil  // screen name chosen in the app; nil = automatic
+    var invertScroll = false
+    var seize = true              // take exclusive control so macOS doesn't also act
+    var debug = false             // print every touch frame
+    var raw = false               // dump elements, values and raw reports
 }
 
-let vendorID = hexArg("--vendor", default: 0x1fd2)
-let productID = hexArg("--product", default: 0x6103)
-let debug = args.contains("--debug")
-let raw = args.contains("--raw")
-let verbose = debug || raw
-let invertScroll = args.contains("--invert-scroll")
-let seize = !args.contains("--no-seize")
-var displayArg: Int? = argValue("--display").flatMap { Int($0) }
-
-if args.contains("--list") {
-    let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-    IOHIDManagerSetDeviceMatching(m, [kIOHIDDeviceUsagePageKey: 0x0D, kIOHIDDeviceUsageKey: 0x04] as CFDictionary)
-    let devices = IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice> ?? []
-    if devices.isEmpty { print("No HID touchscreens found. Is the monitor's USB upstream cable connected?") }
-    for d in devices {
-        func prop(_ k: String) -> Any? { IOHIDDeviceGetProperty(d, k as CFString) }
-        let v = (prop(kIOHIDVendorIDKey) as? Int) ?? 0, p = (prop(kIOHIDProductIDKey) as? Int) ?? 0
-        print(String(format: "%04x:%04x  %@", v, p, (prop(kIOHIDProductKey) as? String) ?? "unknown"))
-    }
-    exit(0)
-}
+var options = EngineOptions()
+var verbose: Bool { options.debug || options.raw }
+var connectedDevices = 0
+var onConnectionChange: (() -> Void)? = nil   // called on the main thread
 
 // ---------------------------------------------------------------- display
 
-func targetBounds() -> CGRect {
+/// The screen touches map to: --display / the app's choice, else the screen named
+/// like the monitor ("P2418HT"), else the first "DELL" screen, else the main screen.
+func targetScreen() -> NSScreen? {
     let screens = NSScreen.screens
-    var chosen: NSScreen? = nil
-    if let d = displayArg, d >= 0, d < screens.count {
-        chosen = screens[d]
-    } else {
-        chosen = screens.first { $0.localizedName.uppercased().contains("P2418HT") }
-            ?? screens.first { $0.localizedName.uppercased().contains("DELL") }
-    }
-    if let s = chosen,
+    if let d = options.display, d >= 0, d < screens.count { return screens[d] }
+    if let name = options.displayName, let s = screens.first(where: { $0.localizedName == name }) { return s }
+    return screens.first { $0.localizedName.uppercased().contains("P2418HT") }
+        ?? screens.first { $0.localizedName.uppercased().contains("DELL") }
+}
+
+func targetBounds() -> CGRect {
+    if let s = targetScreen(),
        let num = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
         return CGDisplayBounds(CGDirectDisplayID(num.uint32Value))
     }
@@ -139,7 +91,7 @@ func leftDown(_ p: CGPoint) {
 }
 
 func postScroll(dx: Double, dy: Double) {
-    let sign = invertScroll ? -1.0 : 1.0
+    let sign = options.invertScroll ? -1.0 : 1.0
     scrollAccX += dx * sign
     scrollAccY += dy * sign
     let ix = Int32(scrollAccX.rounded(.towardZero))
@@ -219,7 +171,7 @@ func updateSwipe(_ pts: [CGPoint]) {
     } else {
         key = swipeDY < 0 ? 126 : 125   // fingers up -> Mission Control
     }
-    if debug { print("three-finger swipe dx=\(Int(swipeDX)) dy=\(Int(swipeDY)) key=\(key)") }
+    if options.debug { print("three-finger swipe dx=\(Int(swipeDX)) dy=\(Int(swipeDY)) key=\(key)") }
     postKey(key, flags: flags)
 }
 
@@ -255,7 +207,7 @@ func process() {
     let pts = active.map(toScreen)
     let n = pts.count
 
-    if debug {
+    if options.debug {
         let desc = zip(active, pts).map { "#\($0.id)(\(Int($1.x)),\(Int($1.y)))" }.joined(separator: " ")
         print("touches=\(n) \(desc) mode=\(mode)")
     }
@@ -355,7 +307,7 @@ let valueCallback: IOHIDValueCallback = { _, _, _, value in
     let page = IOHIDElementGetUsagePage(el)
     let usage = IOHIDElementGetUsage(el)
     let v = IOHIDValueGetIntegerValue(value)
-    if raw {
+    if options.raw {
         print(String(format: "value parent=%u page=0x%02x usage=0x%02x v=%ld",
                      IOHIDElementGetCookie(parent), page, usage, v))
     }
@@ -452,8 +404,10 @@ func setMultiTouchMode(_ device: IOHIDDevice) {
 
 let matchedCallback: IOHIDDeviceCallback = { _, _, _, device in
     print("Touch controller connected.")
+    connectedDevices += 1
+    onConnectionChange?()
     setMultiTouchMode(device)
-    guard raw else { return }
+    guard options.raw else { return }
     let elements = IOHIDDeviceCopyMatchingElements(device, nil, IOOptionBits(kIOHIDOptionsTypeNone)) as? [IOHIDElement] ?? []
     print("Elements: \(elements.count)")
     for el in elements {
@@ -467,7 +421,7 @@ let matchedCallback: IOHIDDeviceCallback = { _, _, _, device in
 
 var rawReportCount = 0
 let reportCallback: IOHIDReportCallback = { _, _, _, _, reportID, report, length in
-    guard raw else { return }
+    guard options.raw else { return }
     rawReportCount += 1
     if rawReportCount > 60 { return }   // enough to see the pattern
     let bytes = UnsafeBufferPointer(start: report, count: length).map { String(format: "%02x", $0) }.joined(separator: " ")
@@ -476,71 +430,93 @@ let reportCallback: IOHIDReportCallback = { _, _, _, _, reportID, report, length
 
 let removedCallback: IOHIDDeviceCallback = { _, _, _, _ in
     print("Touch controller disconnected.")
-    slots.removeAll()
+    resetTouchState()
+    connectedDevices = max(0, connectedDevices - 1)
+    onConnectionChange?()
+}
+
+
+// ---------------------------------------------------------------- engine control
+
+var hidManager: IOHIDManager? = nil
+var engineRunning: Bool { hidManager != nil }
+
+func resetTouchState() {
     if mode == .dragging { postMouse(.leftMouseUp, lastPoint, clicks: clickCount) }
+    generation += 1
+    slots.removeAll()
     mode = .idle
 }
 
-// ---------------------------------------------------------------- shutdown
-
-// Release a held mouse button on Ctrl+C or `brew services stop`.
-var signalSources: [DispatchSourceSignal] = []
-for sig in [SIGINT, SIGTERM, SIGHUP] {
-    signal(sig, SIG_IGN)
-    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-    src.setEventHandler {
-        if mode == .dragging { postMouse(.leftMouseUp, lastPoint, clicks: clickCount) }
-        print("Stopped.")
-        exit(0)
+/// Opens the touch controller and starts translating touches. Safe to call again.
+@discardableResult
+func startEngine() -> IOReturn {
+    if hidManager != nil { return kIOReturnSuccess }
+    let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+    let matching: [String: Any] = [
+        kIOHIDVendorIDKey: options.vendorID,
+        kIOHIDProductIDKey: options.productID,
+        kIOHIDDeviceUsagePageKey: 0x0D,   // digitizer
+        kIOHIDDeviceUsageKey: 0x04,       // touch screen
+    ]
+    IOHIDManagerSetDeviceMatching(m, matching as CFDictionary)
+    IOHIDManagerRegisterDeviceMatchingCallback(m, matchedCallback, nil)
+    IOHIDManagerRegisterDeviceRemovalCallback(m, removedCallback, nil)
+    IOHIDManagerRegisterInputValueCallback(m, valueCallback, nil)
+    IOHIDManagerRegisterInputReportCallback(m, reportCallback, nil)
+    // Common modes, so touches keep working while a menu is open.
+    IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+    let openOptions = options.seize ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice) : IOOptionBits(kIOHIDOptionsTypeNone)
+    let r = IOHIDManagerOpen(m, openOptions)
+    if r != kIOReturnSuccess {
+        IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        return r
     }
-    src.resume()
-    signalSources.append(src)
+    hidManager = m
+    return r
 }
 
-// ---------------------------------------------------------------- start-up
-
-print("touchbridge \(version), device \(String(format: "%04x:%04x", vendorID, productID))")
-
-print("Screens:")
-for (i, s) in NSScreen.screens.enumerated() {
-    print("  \(i): \(s.localizedName)  \(Int(s.frame.width))x\(Int(s.frame.height))")
-}
-let b = targetBounds()
-print("Touch maps to the screen at (\(Int(b.origin.x)), \(Int(b.origin.y))) size \(Int(b.width))x\(Int(b.height)). Use --display N to change.")
-
-let axOptions = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-if !AXIsProcessTrustedWithOptions(axOptions) {
-    print("WARNING: Accessibility permission is missing, so clicks will not register.")
-    print("         System Settings > Privacy & Security > Accessibility: enable touchbridge")
-    print("         (or your terminal app when running it by hand), then restart it.")
+/// Releases the touch controller.
+func stopEngine() {
+    guard let m = hidManager else { return }
+    resetTouchState()
+    IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
+    IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+    hidManager = nil
+    connectedDevices = 0
+    onConnectionChange?()
 }
 
-if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted {
+// ---------------------------------------------------------------- permissions and discovery
+
+func accessibilityGranted(prompt: Bool = false) -> Bool {
+    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+    return AXIsProcessTrustedWithOptions(opts)
+}
+
+func inputMonitoringGranted() -> Bool {
+    IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+}
+
+func requestInputMonitoring() {
     _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
 }
 
-let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-let matching: [String: Any] = [
-    kIOHIDVendorIDKey: vendorID,
-    kIOHIDProductIDKey: productID,
-    kIOHIDDeviceUsagePageKey: 0x0D,   // digitizer
-    kIOHIDDeviceUsageKey: 0x04,       // touch screen
-]
-IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
-IOHIDManagerRegisterDeviceMatchingCallback(manager, matchedCallback, nil)
-IOHIDManagerRegisterDeviceRemovalCallback(manager, removedCallback, nil)
-IOHIDManagerRegisterInputValueCallback(manager, valueCallback, nil)
-IOHIDManagerRegisterInputReportCallback(manager, reportCallback, nil)
-IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+struct TouchscreenInfo { let vendorID: Int; let productID: Int; let name: String }
 
-let openOptions = seize ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice) : IOOptionBits(kIOHIDOptionsTypeNone)
-let result = IOHIDManagerOpen(manager, openOptions)
-if result != kIOReturnSuccess {
-    print(String(format: "Could not open the touch device (error 0x%08x).", UInt32(bitPattern: result)))
-    print("Enable touchbridge (or your terminal app) under System Settings > Privacy & Security >")
-    print("Input Monitoring, then restart it. If it still fails, try --no-seize.")
-    exit(1)
+func listTouchscreens() -> [TouchscreenInfo] {
+    let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+    IOHIDManagerSetDeviceMatching(m, [kIOHIDDeviceUsagePageKey: 0x0D, kIOHIDDeviceUsageKey: 0x04] as CFDictionary)
+    let devices = IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice> ?? []
+    return devices.map { d in
+        func prop(_ k: String) -> Any? { IOHIDDeviceGetProperty(d, k as CFString) }
+        return TouchscreenInfo(vendorID: (prop(kIOHIDVendorIDKey) as? Int) ?? 0,
+                               productID: (prop(kIOHIDProductIDKey) as? Int) ?? 0,
+                               name: (prop(kIOHIDProductKey) as? String) ?? "unknown")
+    }
 }
 
-print("Running. Touch the screen. Press Ctrl+C to stop.")
-CFRunLoopRun()
+/// Whether the configured touch controller is plugged in (works without opening it).
+func touchscreenPresent() -> Bool {
+    listTouchscreens().contains { $0.vendorID == options.vendorID && $0.productID == options.productID }
+}

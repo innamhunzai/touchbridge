@@ -1,0 +1,21 @@
+Installing Touchbridge
+======================
+
+1. Drag Touchbridge onto the Applications folder.
+2. Open Touchbridge from your Applications folder.
+
+   If macOS says it can't check Touchbridge for malicious software:
+   - Click Done (or OK).
+   - Open System Settings > Privacy & Security.
+   - Scroll down and click "Open Anyway" next to the Touchbridge message.
+   - Confirm with your password or Touch ID.
+   You only need to do this once.
+
+3. Follow the setup window: click each "Open Settings" button and switch
+   Touchbridge on under Accessibility and Input Monitoring.
+4. Connect the monitor's USB cable to your Mac (as well as the video cable).
+
+Touchbridge then runs from the hand icon in the menu bar and starts
+automatically when you log in.
+
+Help: https://github.com/innamhunzai/touchbridge
